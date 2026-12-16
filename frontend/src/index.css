@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #08090b;
+  --color-surface: #101216;
+  --color-raised: #181b21;
+  --color-line: #262a33;
+  --color-ink: #e6e8ec;
+  --color-muted: #8b929e;
+  --color-accent: #7c8cff;
+  --color-up: #3ecf8e;
+  --color-down: #f2646b;
+
+  --animate-slide-in: slide-in 180ms ease-out;
+
+  @keyframes slide-in {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+  }
+}
