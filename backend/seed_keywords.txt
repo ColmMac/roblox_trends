@@ -1,0 +1,20 @@
+simulator
+incremental
+tycoon
+tower defense
+horror
+escape
+obby
+parkour
+rng
+gacha
+survival
+extraction
+pvp
+battlegrounds
+hangout
+roleplay
+anime
+brainrot
+fishing
+grow a garden
