@@ -11,7 +11,7 @@ from backend import db as database
 from backend.gaps import GapInput, GapMatrix, build_gap_matrix
 from backend.loops import LoopResult, classify_loops
 from backend.models import GameRecord, Snapshot
-from backend.scoring import WINDOW_72H, GameMetrics, score_games
+from backend.scoring import HISTORY_WINDOW, GameMetrics, score_games
 from backend.themes import Theme, ThemeInput, analyze_themes
 
 _LoopKey = tuple[int, int]  # (universe_id, hash of the classified text)
@@ -23,6 +23,7 @@ class AnalyzedGame:
     metrics: GameMetrics
     loops: LoopResult
     themes: tuple[str, ...]
+    is_current: bool  # False once recent polls no longer include the game
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +58,8 @@ def _analyze(
         loop_cache[key] = loops[record.universe_id] = result
 
     newest = max((found.captured_at for found in metrics.values()), default=0)
-    current = [record for record in scored if metrics[record.universe_id].captured_at >= newest - WINDOW_72H]
+    current = [record for record in scored if metrics[record.universe_id].captured_at >= newest - HISTORY_WINDOW]
+    current_ids = {record.universe_id for record in current}
     themes = analyze_themes(
         [
             ThemeInput(
@@ -87,6 +89,7 @@ def _analyze(
             metrics=metrics[record.universe_id],
             loops=loops[record.universe_id],
             themes=themes.by_game.get(record.universe_id, ()),
+            is_current=record.universe_id in current_ids,
         )
         for record in scored
     }
@@ -121,7 +124,7 @@ class AnalysisCache:
     async def _rebuild(self) -> Analysis:
         records = await database.load_games(self._db)
         newest = max((record.last_seen_at for record in records), default=0)
-        histories = await database.load_recent_snapshots(self._db, newest - WINDOW_72H)
+        histories = await database.load_recent_snapshots(self._db, newest - HISTORY_WINDOW)
         analysis, self._loops = await asyncio.to_thread(
             _analyze, records, histories, self._loops, int(self._now())
         )

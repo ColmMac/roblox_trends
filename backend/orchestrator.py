@@ -1,4 +1,8 @@
-"""Runs at most one background poll at a time and tracks its state."""
+"""Runs at most one background poll at a time, on demand and on a schedule, and tracks its state.
+
+The scheduled updater (backend.update) polls from another process; its runs are followed through
+the database.
+"""
 
 import asyncio
 import logging
@@ -14,7 +18,8 @@ from backend import db as database
 from backend.analysis import AnalysisCache
 from backend.config import Settings
 from backend.ingest import run_poll
-from backend.models import PollProgress, PollResult
+from backend.models import PollProgress, PollResult, PollRun
+from backend.poll_lock import PollInProgressError, poll_in_progress
 from backend.schemas import RefreshStatus, iso_utc
 
 logger = logging.getLogger(__name__)
@@ -23,6 +28,7 @@ PollFn = Callable[..., Awaitable[PollResult]]  # same signature as ingest.run_po
 
 MANUAL_COOLDOWN_SECONDS = 60
 FAILED_AUTO_COOLDOWN_SECONDS = 300
+MONITOR_INTERVAL_SECONDS = 5
 
 _Trigger = Literal["manual", "auto"]
 _RunStatus = Literal["success", "partial", "failed"]
@@ -58,6 +64,9 @@ class RefreshOrchestrator:
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._closed = False
+        self._monitor: asyncio.Task[None] | None = None
+        self._external: PollRun | None = None  # a poll running in another process
+        self._data_version = -1
 
         self._last_success_at: int | None = None
         self._last_finished_at: float | None = None
@@ -84,20 +93,52 @@ class RefreshOrchestrator:
 
     async def startup(self) -> None:
         """Close runs a previous process left open and restore the last known state."""
-        interrupted = await database.fail_interrupted_runs(self._db, int(self._now()))
-        if interrupted:
+        await self._load_state()
+        if self._last_status == "failed":
+            # A restart may retry at once.
+            self._last_finished_at = None
+
+    async def _load_state(self) -> None:
+        """Read the state other processes and earlier runs left in the database."""
+        self._data_version = await database.data_version(self._db)
+        self._external = await database.running_run(self._db)
+        if self._external is not None and not poll_in_progress(self._settings.db_path):
+            interrupted = await database.fail_interrupted_runs(self._db, int(self._now()))
             logger.warning("marked %d interrupted poll run(s) as failed", interrupted)
+            self._external = None
         self._last_success_at = await database.latest_good_run_finished_at(self._db)
         latest = await database.latest_finished_run(self._db)
         if latest is not None:
-            status, self._last_error = latest
+            status, self._last_error, self._last_finished_at = latest
             self._last_status = status  # type: ignore[assignment]
-            if status != "failed":
-                self._last_finished_at = self._last_success_at
+
+    async def _sync(self) -> None:
+        """Notice polls made by another process. Call with the lock held."""
+        if self._running:
+            return
+        changed = await database.data_version(self._db) != self._data_version
+        # An external poll that died changes nothing in the database, so keep checking on it.
+        if changed or self._external is not None:
+            await self._load_state()
+        if changed:
+            self._cache.invalidate()
+
+    def start_monitor(self) -> None:
+        """Keep the data current for as long as the server runs, even with no dashboard open."""
+        self._monitor = asyncio.create_task(self._watch(), name="poll-monitor")
+
+    async def _watch(self) -> None:
+        while True:
+            await asyncio.sleep(MONITOR_INTERVAL_SECONDS)
+            try:
+                await self.request_auto()
+            except Exception:
+                logger.exception("the update check failed")
 
     async def request_manual(self) -> RefreshDecision:
         async with self._lock:
-            if self._running:
+            await self._sync()
+            if self._running or self._external is not None:
                 return _ALREADY_RUNNING
             cooldown = self._cooldown(MANUAL_COOLDOWN_SECONDS)
             if cooldown is not None:
@@ -107,7 +148,8 @@ class RefreshOrchestrator:
     async def request_auto(self) -> RefreshDecision:
         """Start a poll only if the cached data is stale."""
         async with self._lock:
-            if self._running:
+            await self._sync()
+            if self._running or self._external is not None:
                 return _ALREADY_RUNNING
             if not self._is_stale():
                 return _FRESH
@@ -139,6 +181,9 @@ class RefreshOrchestrator:
         try:
             result = await self._poll(self._settings, trigger, on_progress=self._on_progress, now=self._now)
             self._finish(result.status, result.error)
+        except PollInProgressError:
+            # Another process got there first. The next sync picks up its progress.
+            self._reset_progress()
         except asyncio.CancelledError:
             self._finish("failed", "cancelled")
             raise
@@ -163,21 +208,34 @@ class RefreshOrchestrator:
         self._cache.invalidate()
 
     def status(self) -> RefreshStatus:
+        running, phase, trigger = self._running, self._phase, self._trigger
+        planned, done, started_at = self._games_planned, self._games_done, self._started_at
+        if not running and self._external is not None:
+            external = self._external
+            running, trigger = True, "manual" if external.trigger == "manual" else "auto"
+            phase = "fetching" if external.games_planned > 0 else "discovering"
+            planned, done, started_at = external.games_planned, external.snapshots_written, external.started_at
+        last_success = self._last_success_at
+        next_update = None if last_success is None else last_success + self._settings.stale_after_seconds
         return RefreshStatus(
-            state="running" if self._running else "idle",
-            phase=self._phase,
-            trigger=self._trigger,
-            games_planned=self._games_planned,
-            games_done=self._games_done,
-            started_at=None if self._started_at is None else iso_utc(self._started_at),
-            last_success_at=None if self._last_success_at is None else iso_utc(self._last_success_at),
+            state="running" if running else "idle",
+            phase=phase,
+            trigger=trigger,
+            games_planned=planned,
+            games_done=done,
+            started_at=None if started_at is None else iso_utc(started_at),
+            last_success_at=None if last_success is None else iso_utc(last_success),
+            next_update_at=None if next_update is None else iso_utc(next_update),
             is_stale=self._is_stale(),
             last_run_status=self._last_status,
             last_error=self._last_error,
         )
 
     async def shutdown(self) -> None:
-        """Cancel the running poll, if any, and wait for it to clean up."""
+        """Cancel the monitor and the running poll, if any, and wait for them to clean up."""
+        if self._monitor is not None:
+            self._monitor.cancel()
+            await asyncio.wait([self._monitor])
         async with self._lock:
             self._closed = True
             task, self._task = self._task, None

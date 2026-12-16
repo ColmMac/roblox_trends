@@ -7,11 +7,13 @@ import httpx
 import pytest
 
 from backend import db as database
+from backend import orchestrator as orchestrator_module
 from backend.analysis import AnalysisCache
 from backend.config import Settings
 from backend.ingest import run_poll
 from backend.models import GameDetail, PollProgress, PollResult
 from backend.orchestrator import RefreshDecision, RefreshOrchestrator
+from backend.poll_lock import PollInProgressError, poll_lock
 from backend.roblox.client import RobloxClient
 
 DAY = 86_400
@@ -117,7 +119,7 @@ async def test_manual_cooldown_and_auto_freshness(db: aiosqlite.Connection) -> N
     assert (await orchestrator.request_manual()).started
     await finish(orchestrator, poll)
 
-    clock.time += 1800
+    clock.time += 6 * 3600
     assert (await orchestrator.request_auto()).reason == "fresh"
     clock.time += 1
     assert orchestrator.status().is_stale
@@ -299,3 +301,63 @@ async def test_loops_are_reclassified_only_when_the_text_changes(
     cache.invalidate()
     assert (await cache.get()).games[1].loops.primary == "obby_parkour"
     assert calls == ["Pizza Tycoon", "Pizza Obby"]
+
+
+async def test_poll_by_another_process_is_followed(tmp_path: Path) -> None:
+    clock, poll = Clock(), FakePoll()
+    settings = Settings(db_path=tmp_path / "shared.db")
+    db, other = await database.open_db(settings.db_path), await database.open_db(settings.db_path)
+    try:
+        cache = AnalysisCache(db, now=clock)
+        orchestrator = RefreshOrchestrator(settings, db, cache, poll=poll, now=clock)
+        await orchestrator.startup()
+        assert (await cache.get()).games == {}
+        with poll_lock(settings.db_path):
+            run_id = await database.create_poll_run(other, "auto", int(clock.time))
+            await database.update_poll_run(other, run_id, games_planned=10, snapshots_written=4)
+            assert (await orchestrator.request_auto()).reason == "already_running"
+            assert (await orchestrator.request_manual()).reason == "already_running"
+            status = orchestrator.status()
+            assert (status.state, status.phase, status.games_done) == ("running", "fetching", 4)
+            await database.write_chunk(other, run_id, int(clock.time), [detail(1)], {}, {})
+            await database.update_poll_run(other, run_id, status="success", finished_at=int(clock.time))
+        assert (await orchestrator.request_auto()).reason == "fresh"
+        assert orchestrator.status().state == "idle"
+        assert list((await cache.get()).games) == [1]
+
+        # One that dies leaves its row behind but not its lock.
+        await database.create_poll_run(other, "auto", int(clock.time))
+        assert (await orchestrator.request_auto()).reason == "fresh"
+        assert orchestrator.status().last_error == "interrupted"
+        assert poll.calls == []
+    finally:
+        await other.close()
+        await db.close()
+
+
+async def test_losing_the_race_for_the_lock_is_not_a_failure(db: aiosqlite.Connection) -> None:
+    poll = FakePoll()
+    poll.raises = PollInProgressError("busy")
+    orchestrator, _ = await make(db, Clock(), poll)
+    await orchestrator.request_auto()
+    await finish(orchestrator, poll)
+    assert orchestrator.status().last_run_status is None
+
+
+async def test_monitor_polls_when_stale_without_any_request(
+    db: aiosqlite.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(orchestrator_module, "MONITOR_INTERVAL_SECONDS", 0)
+    clock, poll = Clock(), FakePoll()
+    await seed(db, int(clock.time), [detail(1)])
+    orchestrator, _ = await make(db, clock, poll)
+    orchestrator.start_monitor()
+    await asyncio.sleep(0.1)
+    assert poll.calls == []
+    clock.time += 6 * 3600 + 1
+    async with asyncio.timeout(2):
+        while not poll.calls:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(orchestrator.shutdown(), 1)
+    assert poll.calls == ["auto"]
+    assert poll.cancelled

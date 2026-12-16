@@ -4,6 +4,7 @@ import pytest
 
 from backend.models import Snapshot
 from backend.scoring import (
+    BASELINE_SLACK,
     WINDOW_24H,
     WINDOW_72H,
     breakout_score,
@@ -18,6 +19,7 @@ from backend.scoring import (
 
 NOW = 1_800_000_000
 HOUR = 3600
+DAY_EDGE = WINDOW_24H + BASELINE_SLACK
 
 
 def snap(
@@ -66,9 +68,9 @@ def test_null_votes_score_as_neutral_quality() -> None:
 
 
 def test_select_baseline_bounds() -> None:
-    history = [snap(ago=age) for age in (0, 1199, 1200, WINDOW_24H, WINDOW_24H + 1, WINDOW_72H + 1)]
-    assert select_baseline(history, WINDOW_24H).timestamp == NOW - WINDOW_24H
-    assert select_baseline(history, WINDOW_72H).timestamp == NOW - WINDOW_24H - 1
+    history = [snap(ago=age) for age in (0, 1199, 1200, DAY_EDGE, DAY_EDGE + 1, WINDOW_72H + BASELINE_SLACK + 1)]
+    assert select_baseline(history, WINDOW_24H).timestamp == NOW - DAY_EDGE
+    assert select_baseline(history, WINDOW_72H).timestamp == NOW - DAY_EDGE - 1
     assert select_baseline(history[:2], WINDOW_24H) is None
     assert select_baseline([], WINDOW_24H) is None
 
@@ -81,7 +83,7 @@ def test_single_snapshot_is_cold_start() -> None:
     assert metrics.snapshot_count == 1
 
 
-@pytest.mark.parametrize("age", [300, WINDOW_72H + 1])
+@pytest.mark.parametrize("age", [300, WINDOW_72H + BASELINE_SLACK + 1])
 def test_too_recent_or_too_old_snapshot_is_cold_start(age: int) -> None:
     metrics = score_games({1: [snap(50, ago=age), snap(800)]})[1]
     assert metrics.is_cold_start
@@ -208,3 +210,10 @@ def test_input_order_does_not_matter() -> None:
         uid: rng.sample(history, len(history)) for uid, history in rng.sample(list(histories.items()), 40)
     }
     assert score_games(shuffled) == score_games(histories)
+
+
+@pytest.mark.parametrize("jitter", [-90, 0, 90])
+def test_six_hourly_polls_always_compare_with_a_day_ago(jitter: int) -> None:
+    history = [snap(ago=hours * HOUR + (jitter if hours else 0)) for hours in range(0, 97, 6)]
+    assert select_baseline(history, WINDOW_24H).timestamp == NOW - WINDOW_24H - jitter
+    assert select_baseline(history, WINDOW_72H).timestamp == NOW - WINDOW_72H - jitter

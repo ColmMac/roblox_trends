@@ -5,8 +5,8 @@ endpoints, stores a snapshot of each game in SQLite, and shows:
 
 - **Early Jumps**: games growing quickly or unusually busy for their age.
 - **Validated Traction**: mid-sized games with strong retention.
-- **All Games**: everything tracked, with filters, sorting and a per-game history drawer.
-- **Opportunity matrix**: gameplay loop × theme combinations with demand and little competition.
+- **All Games**: everything tracked, with search, filters, sorting and a per-game history drawer.
+- **Opportunities**: gameplay loop × theme combinations with demand and little competition.
 
 Everything runs on your machine. No account, API key or LLM is involved.
 
@@ -39,29 +39,58 @@ your browser. Press Ctrl+C to stop both.
 | `--no-browser` | Do not open a browser. |
 | `--check` | Start everything, verify it end to end against live Roblox, stop, and exit 0 (passed) or 1. |
 
-## How refresh works
+## Updates every 6 hours
 
-There is no scheduler. A poll starts **on demand**: when you press the refresh button, or when the
-dashboard asks for data and the last successful poll is more than **30 minutes** old.
+**While the app is running**, it updates itself whenever the last successful update is more than
+6 hours old. No browser has to be open. *Update now* starts one at any time.
 
-**A full poll takes about 3 minutes because of Roblox rate limits, with results appearing
+**While the app is closed**, Windows Task Scheduler can do it. Set this up once, after the first run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\schedule_updates.ps1
+```
+
+This adds the task *Roblox Trend Tracker Update*, which runs `python -m backend.update` in the
+background at 00:00, 06:00, 12:00 and 18:00. It runs while you are signed in. It does not wake the
+computer: an update missed while it was off or asleep runs once it is back. Results are logged in
+`data/update.log`. If you move this folder, run the command again. To remove the task:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\schedule_updates.ps1 -Remove
+```
+
+On macOS / Linux, add this to `crontab -e` instead:
+
+```
+0 */6 * * * cd /path/to/roblox_trends && .venv/bin/python -m backend.update
+```
+
+A scheduled update is skipped if the data is less than an hour old (`--force` overrides this), and
+tries up to three times, 5 minutes apart, if it fails. The app and the scheduled task never poll at
+the same time, and an open dashboard shows the progress and results of both.
+
+**A full update takes 3 to 5 minutes because of Roblox rate limits, with results appearing
 progressively** as each batch of games is stored. The dashboard stays usable meanwhile and shows
 cached data.
 
-A manual refresh is declined for 60 seconds after a poll finishes. After a failed poll, automatic
-refresh waits 5 minutes before trying again.
+A manual update is declined for 60 seconds after one finishes. After a failed update, the app waits
+5 minutes before trying again.
 
 A poll discovers games from Roblox's discovery sorts and from keyword searches, up to 1,500 games,
-and also re-checks up to 250 recently tracked games that are still active.
+and also re-checks up to 1,000 recently tracked games that are still active.
 
 ## Definitions
 
 **Growth** is measured over two windows, 24 hours and 72 hours. The baseline is the oldest snapshot
-inside the window that is at least 20 minutes older than the latest one. *Raw growth* is
+inside the window (with 30 minutes of leeway, since updates never start at exactly the same second)
+that is at least 20 minutes older than the latest one. *Raw growth* is
 `current CCU / max(baseline CCU, 10) - 1`. *Adjusted growth* divides that ratio by the median ratio
 of the whole market over the same period (games with a baseline of at least 100 CCU; used only when
 there are 30 or more of them), so a platform-wide weekend spike does not count as a breakout.
 A game without a 72-hour baseline is a *cold start*.
+
+**Early Jumps** and **Validated Traction** list only games seen in the last 72 hours of data. Older
+ones stay in **All Games**, marked *last seen*.
 
 **Early Jumps** need at least 50 CCU and one of:
 
@@ -103,16 +132,16 @@ Set any of these environment variables before starting:
 |---|---|---|
 | `TRACKER_DB_PATH` | `data/tracker.db` | Database file. Relative paths start at the repository root. |
 | `TRACKER_SEED_KEYWORDS_PATH` | `backend/seed_keywords.txt` | Search keywords for discovery. |
-| `TRACKER_STALE_AFTER_SECONDS` | `1800` | Age at which data triggers an automatic refresh. |
+| `TRACKER_STALE_AFTER_SECONDS` | `21600` | Age at which the running app updates the data by itself. |
 | `TRACKER_DISCOVERY_LIMIT` | `1500` | Maximum discovered games per poll. |
-| `TRACKER_CARRYOVER_LIMIT` | `250` | Maximum previously tracked games re-checked per poll. |
+| `TRACKER_CARRYOVER_LIMIT` | `1000` | Maximum previously tracked games re-checked per poll. |
 | `TRACKER_CARRYOVER_MAX_AGE_DAYS` | `14` | Stop re-checking games not seen for this long. |
 | `TRACKER_CARRYOVER_MIN_CCU` | `10` | Minimum last CCU for a game to be re-checked. |
 | `TRACKER_MAX_SORT_PAGES` | `10` | Pages of discovery sorts to read. |
 | `TRACKER_GAMES_BATCH_SIZE` | `50` | IDs per game-details request (maximum 50). |
 | `TRACKER_VOTES_BATCH_SIZE` | `100` | IDs per votes request (maximum 100). |
 | `TRACKER_GAMES_RATE` / `TRACKER_GAMES_BURST` | `0.1667` / `1` | Game-details requests per second / burst. |
-| `TRACKER_VOTES_RATE` / `TRACKER_VOTES_BURST` | `1.0` / `2` | Votes requests per second / burst. |
+| `TRACKER_VOTES_RATE` / `TRACKER_VOTES_BURST` | `1.0` / `2` | Votes (and, separately, icon) requests per second / burst. |
 | `TRACKER_EXPLORE_RATE` / `TRACKER_EXPLORE_BURST` | `1.0` / `2` | Discovery-sort requests per second / burst. |
 | `TRACKER_SEARCH_RATE` / `TRACKER_SEARCH_BURST` | `2.0` / `1` | Search requests per second / burst. |
 | `TRACKER_REQUEST_TIMEOUT_SECONDS` | `20` | Timeout for one Roblox request. |
@@ -162,9 +191,9 @@ the app and delete the `data/` folder. History, and therefore growth, starts aga
 
 ## Limitations
 
-- Growth exists only between polls you actually ran. Nothing is collected while the app is not
-  polling, and a fresh database has no growth figures.
+- Growth exists only between updates that actually ran, and a fresh database has no growth figures.
 - Roblox's `created` date is when the experience was created, not when it was released.
 - The endpoints are public but undocumented and may change or stop working.
 - Discovery does not cover every experience on Roblox, only what the sorts and searches return.
+- Game icons are loaded by your browser from Roblox's image servers.
 - The servers listen on `127.0.0.1` only and have no authentication; this is a single-user tool.

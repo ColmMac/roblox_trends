@@ -3,9 +3,7 @@ import type { GapCell, GapsResponse } from "../api/types";
 import { compact, integer } from "../lib/format";
 
 interface GapMatrixProps {
-  data: GapsResponse | undefined;
-  error: Error | null;
-  onRetry: () => void;
+  data: GapsResponse;
   onSelect: (loop: string, theme: string) => void;
 }
 
@@ -20,7 +18,7 @@ function Matrix({ data, trendingOnly, onSelect }: { data: GapsResponse; trending
     return (
       <p className="p-3 text-sm text-muted">
         {data.themes.length === 0
-          ? "No themes yet. They appear once games have been polled."
+          ? "No themes yet. They appear after the first update."
           : "No themes are trending right now. Switch to All themes."}
       </p>
     );
@@ -37,7 +35,7 @@ function Matrix({ data, trendingOnly, onSelect }: { data: GapsResponse; trending
   };
 
   return (
-    <div className="max-h-[60vh] overflow-auto">
+    <div className="overflow-x-auto">
       <table className="border-separate border-spacing-1 text-sm">
         <thead>
           <tr>
@@ -104,53 +102,36 @@ function Matrix({ data, trendingOnly, onSelect }: { data: GapsResponse; trending
   );
 }
 
-export function GapMatrix({ data, error, onRetry, onSelect }: GapMatrixProps) {
-  const [open, setOpen] = useState(true);
-  const [trendingOnly, setTrendingOnly] = useState(true);
+export function GapMatrix({ data, onSelect }: GapMatrixProps) {
+  const [trendingOnly, setTrendingOnly] = useState(false);
 
   return (
-    <section aria-label="Gap matrix" className="rounded-lg border border-line bg-surface">
-      <div className="flex flex-wrap items-center gap-3 px-3 py-2">
-        <button type="button" aria-expanded={open} className="text-sm font-semibold" onClick={() => setOpen(!open)}>
-          <span aria-hidden="true">{open ? "▾" : "▸"}</span> Gap Matrix
-        </button>
+    <section aria-labelledby="matrix-title" className="rounded-lg border border-line bg-surface">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-3 py-2">
+        <h2 id="matrix-title" className="text-sm font-semibold">
+          Every loop × theme
+        </h2>
         <span className="text-xs text-muted">
-          Average CCU per loop × theme
-          {data && ` · ${integer(data.unclassified_game_count)} unclassified games not shown`}
+          Average players per game. Brighter is busier, outlined is an opportunity.{" "}
+          {integer(data.unclassified_game_count)} unclassified games are not shown.
         </span>
-        {open && (
-          <div role="group" aria-label="Themes shown" className="ml-auto flex gap-1 text-xs">
-            {[true, false].map((value) => (
-              <button
-                key={String(value)}
-                type="button"
-                aria-pressed={trendingOnly === value}
-                className={`rounded px-2 py-0.5 ${trendingOnly === value ? "bg-accent/20" : "text-muted hover:text-ink"}`}
-                onClick={() => setTrendingOnly(value)}
-              >
-                {value ? "Trending only" : "All themes"}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      {open && (
-        <div className="border-t border-line p-1">
-          {error && (
-            <p role="alert" className="p-2 text-sm">
-              Could not load the gap matrix: {error.message}{" "}
-              <button type="button" className="text-accent underline" onClick={onRetry}>
-                Retry
-              </button>
-            </p>
-          )}
-          {data ? (
-            <Matrix data={data} trendingOnly={trendingOnly} onSelect={onSelect} />
-          ) : (
-            !error && <p className="p-3 text-sm text-muted">Loading…</p>
-          )}
+        <div role="group" aria-label="Themes shown" className="ml-auto flex gap-1 text-xs">
+          {[false, true].map((value) => (
+            <button
+              key={String(value)}
+              type="button"
+              aria-pressed={trendingOnly === value}
+              className={`rounded px-2 py-0.5 ${trendingOnly === value ? "bg-accent/20" : "text-muted hover:text-ink"}`}
+              onClick={() => setTrendingOnly(value)}
+            >
+              {value ? "Trending themes" : "All themes"}
+            </button>
+          ))}
         </div>
-      )}
+      </div>
+      <div className="p-1">
+        <Matrix data={data} trendingOnly={trendingOnly} onSelect={onSelect} />
+      </div>
     </section>
   );
 }

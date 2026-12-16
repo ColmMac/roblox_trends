@@ -4,6 +4,7 @@ import { DEFAULT_FILTERS, filtersFromSearch, toQueryString } from "./filters";
 
 const EVERY_FILTER: Filters = {
   view: "all",
+  search: "pet shop & co",
   minLikeRatio: 82.5,
   createdWithinDays: 30,
   updatedWithinDays: 7,
@@ -25,6 +26,7 @@ describe("toQueryString", () => {
 
   it("uses the API parameter names and repeats loop", () => {
     const params = new URLSearchParams(toQueryString(EVERY_FILTER));
+    expect(params.get("q")).toBe("pet shop & co");
     expect(params.getAll("loop")).toEqual(["tycoon", "unclassified"]);
     expect(params.get("min_like_ratio")).toBe("82.5");
     expect(params.get("created_within_days")).toBe("30");

@@ -1,26 +1,40 @@
-import type { Filters, GameRow, Growth, SortKey } from "../api/types";
+import type { Filters, GameRow, Growth, SortKey, View } from "../api/types";
 import { PAGE_SIZE } from "../lib/filters";
 import { age, compact, dateTime, integer, pct, ratio, relativeTime } from "../lib/format";
+import { GameIcon } from "./GameIcon";
 import { LoopTag } from "./LoopTag";
 
 interface Column {
   label: string;
   sort: SortKey | null;
   numeric: boolean;
+  show: string; // hides the column on screens too narrow for it
+  hint?: string;
 }
 
+const SM = "hidden sm:table-cell";
+const MD = "hidden md:table-cell";
+const LG = "hidden lg:table-cell";
+const XL = "hidden xl:table-cell";
+
 const COLUMNS: Column[] = [
-  { label: "Title", sort: "title", numeric: false },
-  { label: "Loop", sort: null, numeric: false },
-  { label: "CCU", sort: "ccu", numeric: true },
-  { label: "Growth", sort: "growth_72h", numeric: true },
-  { label: "Score", sort: "breakout_score", numeric: true },
-  { label: "Like %", sort: "like_ratio", numeric: true },
-  { label: "CCU/Visits", sort: "ccu_per_visit", numeric: true },
-  { label: "Favs/Visits", sort: "favorites_per_visit", numeric: true },
-  { label: "Visits", sort: "visits", numeric: true },
-  { label: "Age", sort: "created_at", numeric: true },
-  { label: "Updated", sort: "updated_at", numeric: true },
+  { label: "Game", sort: "title", numeric: false, show: "" },
+  { label: "Loop", sort: null, numeric: false, show: LG, hint: "Main gameplay loop" },
+  { label: "CCU", sort: "ccu", numeric: true, show: "", hint: "Players online at the last update" },
+  {
+    label: "Growth",
+    sort: "growth",
+    numeric: true,
+    show: SM,
+    hint: "Player growth relative to the whole market, over 24 or 72 hours, whichever is higher",
+  },
+  { label: "Score", sort: "breakout_score", numeric: true, show: "", hint: "Breakout score, 0 to 100" },
+  { label: "Like %", sort: "like_ratio", numeric: true, show: MD, hint: "Likes as a share of all votes" },
+  { label: "CCU/Visits", sort: "ccu_per_visit", numeric: true, show: XL, hint: "High when a game is busy for its size" },
+  { label: "Favs/Visits", sort: "favorites_per_visit", numeric: true, show: XL, hint: "High when players mean to return" },
+  { label: "Visits", sort: "visits", numeric: true, show: LG, hint: "All-time visits" },
+  { label: "Age", sort: "created_at", numeric: true, show: MD, hint: "Time since the game was created" },
+  { label: "Updated", sort: "updated_at", numeric: true, show: XL, hint: "Last update by the developer" },
 ];
 
 export function growthColor(value: number): string {
@@ -38,7 +52,7 @@ function growthTooltip(window: string, growth: Growth): string {
 function GrowthCell({ game }: { game: GameRow }) {
   if (game.is_cold_start) {
     return (
-      <span className="rounded border border-accent/50 px-1 text-[10px] font-semibold text-accent" title="Not enough history yet">
+      <span className="rounded border border-accent/50 px-1 text-[10px] font-semibold text-accent" title="Newly tracked. Growth appears after the next update.">
         NEW
       </span>
     );
@@ -58,9 +72,18 @@ function GrowthCell({ game }: { game: GameRow }) {
   );
 }
 
+/** What the current view does not already say about the game. */
+function remarks(game: GameRow, view: View, now: number): string {
+  if (!game.is_current) return ` · last seen ${relativeTime(game.captured_at, now)}`;
+  const found: string[] = [];
+  if (view !== "early_jumps" && game.is_early_jump) found.push("early jump");
+  if (view !== "validated_traction" && game.is_validated_traction) found.push("traction");
+  if (view === "validated_traction" && game.traction_provisional) found.push("provisional");
+  return found.map((text) => ` · ${text}`).join("");
+}
+
 function ariaSort(column: Column, filters: Filters): "ascending" | "descending" | undefined {
-  const active = column.sort === filters.sort || (column.sort === "growth_72h" && filters.sort === "growth_24h");
-  if (!active) return undefined;
+  if (column.sort !== filters.sort) return undefined;
   // Age is sorted by creation time, so its displayed values run the opposite way.
   const ascending = (filters.order === "asc") !== (column.sort === "created_at");
   return ascending ? "ascending" : "descending";
@@ -86,8 +109,8 @@ export function GameTable({ games, total, filters, stale, onChange, onPage, onSe
 
   return (
     <div className="rounded-lg border border-line bg-surface">
-      <div className={`max-h-[75vh] overflow-auto ${stale ? "opacity-60" : ""}`} aria-busy={stale}>
-        <table className="w-full min-w-[1100px] border-collapse text-sm">
+      <div className={stale ? "opacity-60" : ""} aria-busy={stale}>
+        <table className="w-full border-collapse text-sm">
           <thead>
             <tr>
               {COLUMNS.map((column) => {
@@ -97,9 +120,10 @@ export function GameTable({ games, total, filters, stale, onChange, onPage, onSe
                     key={column.label}
                     scope="col"
                     aria-sort={direction}
+                    title={column.hint}
                     className={`sticky top-0 z-10 border-b border-line bg-raised px-2 py-2 text-xs font-medium whitespace-nowrap text-muted ${
                       column.numeric ? "text-right" : "text-left"
-                    }`}
+                    } ${column.show}`}
                   >
                     {column.sort === null ? (
                       column.label
@@ -124,43 +148,45 @@ export function GameTable({ games, total, filters, stale, onChange, onPage, onSe
                 key={game.universe_id}
                 data-game-id={game.universe_id}
                 tabIndex={0}
-                className="h-9 cursor-pointer border-b border-line/60 hover:bg-raised focus-visible:bg-raised"
+                className="h-13 cursor-pointer border-b border-line/60 hover:bg-raised focus-visible:bg-raised"
                 onClick={() => onSelect(game.universe_id)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") onSelect(game.universe_id);
                 }}
               >
-                <td className="max-w-md px-2">
-                  <div className="flex items-baseline gap-2 whitespace-nowrap">
-                    <span className="truncate font-medium" title={game.title}>
-                      {game.title}
-                    </span>
-                    <span className="max-w-32 shrink-0 truncate text-xs text-muted">{game.creator_name}</span>
-                    {game.is_validated_traction && game.traction_provisional && (
-                      <span className="shrink-0 rounded border border-line px-1 text-[10px] text-muted">
-                        provisional
-                      </span>
-                    )}
+                {/* max-w-0 with w-full: takes the remaining width, and truncates instead of growing. */}
+                <td className="w-full max-w-0 px-2">
+                  <div className="flex items-center gap-3">
+                    <GameIcon url={game.icon_url} title={game.title} className="size-9" />
+                    <div className="min-w-0">
+                      <div className="truncate font-medium" title={game.title}>
+                        {game.title}
+                      </div>
+                      <div className="truncate text-xs text-muted">
+                        {game.creator_name}
+                        {remarks(game, filters.view, now)}
+                      </div>
+                    </div>
                   </div>
                 </td>
-                <td className="px-2">
+                <td className={`px-2 ${LG}`}>
                   <LoopTag loop={game.primary_loop} />
                 </td>
                 <td className="px-2 text-right" title={integer(game.ccu)}>
                   {compact(game.ccu)}
                 </td>
-                <td className="px-2 text-right">
+                <td className={`px-2 text-right ${SM}`}>
                   <GrowthCell game={game} />
                 </td>
-                <td className="px-2 text-right font-medium">{game.breakout_score.toFixed(1)}</td>
-                <td className="px-2 text-right">{pct(game.like_ratio)}</td>
-                <td className="px-2 text-right">{ratio(game.ccu_per_visit)}</td>
-                <td className="px-2 text-right">{ratio(game.favorites_per_visit)}</td>
-                <td className="px-2 text-right">{compact(game.visits)}</td>
-                <td className="px-2 text-right" title={dateTime(game.created_at)}>
+                <td className="px-2 text-right font-semibold">{game.breakout_score.toFixed(1)}</td>
+                <td className={`px-2 text-right ${MD}`}>{pct(game.like_ratio)}</td>
+                <td className={`px-2 text-right ${XL}`}>{ratio(game.ccu_per_visit)}</td>
+                <td className={`px-2 text-right ${XL}`}>{ratio(game.favorites_per_visit)}</td>
+                <td className={`px-2 text-right ${LG}`}>{compact(game.visits)}</td>
+                <td className={`px-2 text-right ${MD}`} title={dateTime(game.created_at)}>
                   {age(game.created_at, now)}
                 </td>
-                <td className="px-2 text-right whitespace-nowrap" title={dateTime(game.updated_at)}>
+                <td className={`px-2 text-right whitespace-nowrap ${XL}`} title={dateTime(game.updated_at)}>
                   {relativeTime(game.updated_at, now)}
                 </td>
               </tr>

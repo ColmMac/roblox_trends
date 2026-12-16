@@ -5,6 +5,7 @@ export type View = "early_jumps" | "validated_traction" | "all";
 export type SortKey =
   | "breakout_score"
   | "ccu"
+  | "growth"
   | "growth_24h"
   | "growth_72h"
   | "like_ratio"
@@ -18,6 +19,7 @@ export type SortKey =
 
 export interface Filters {
   view: View;
+  search: string;
   minLikeRatio: number;
   createdWithinDays: 14 | 30 | 90 | null;
   updatedWithinDays: 7 | 14 | 30 | null;
@@ -39,6 +41,7 @@ export interface RefreshStatus {
   games_done: number;
   started_at: string | null;
   last_success_at: string | null;
+  next_update_at: string | null;
   is_stale: boolean;
   last_run_status: "success" | "partial" | "failed" | null;
   last_error: string | null;
@@ -73,6 +76,8 @@ export interface GameRow {
   updated_at: string;
   captured_at: string;
   discovery_source: string;
+  icon_url: string;
+  is_current: boolean;
   ccu: number;
   visits: number;
   favorites: number;

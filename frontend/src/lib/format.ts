@@ -48,6 +48,13 @@ export function relativeTime(iso: string | null, now: number = Date.now()): stri
   return elapsed.endsWith("s") ? "just now" : `${elapsed} ago`;
 }
 
+/** Local clock time, with the weekday when it is not today. */
+export function clockTime(iso: string, now: number = Date.now()): string {
+  const date = new Date(iso);
+  const sameDay = date.toDateString() === new Date(now).toDateString();
+  return date.toLocaleTimeString([], { weekday: sameDay ? undefined : "short", hour: "2-digit", minute: "2-digit" });
+}
+
 export function dateTime(iso: string): string {
   return new Date(iso).toLocaleString();
 }

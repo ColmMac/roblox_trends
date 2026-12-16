@@ -5,8 +5,8 @@ import type { Filters, RefreshStatus } from "./api/types";
 import { FilterBar } from "./components/FilterBar";
 import { GameDrawer } from "./components/GameDrawer";
 import { GameTable } from "./components/GameTable";
-import { GapMatrix } from "./components/GapMatrix";
-import { Header } from "./components/Header";
+import { Header, type Page } from "./components/Header";
+import { Opportunities } from "./components/Opportunities";
 import { DEFAULT_FILTERS, filtersFromSearch, toQueryString } from "./lib/filters";
 
 const STATUS_RUNNING_MS = 3_000;
@@ -19,19 +19,33 @@ function noticeState(queryClient: QueryClient, refresh: RefreshStatus): void {
   if (known?.state !== refresh.state) void queryClient.invalidateQueries({ queryKey: ["status"] });
 }
 
+function pageFromHash(): Page {
+  return window.location.hash === "#opportunities" ? "opportunities" : "games";
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<Filters>(() => filtersFromSearch(window.location.search));
   const [resetKey, setResetKey] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [scrollPending, setScrollPending] = useState(false);
+  const [page, setPage] = useState<Page>(pageFromHash);
   const tableRef = useRef<HTMLDivElement>(null);
   const lastSelected = useRef<number | null>(null);
 
   useEffect(() => {
     const query = toQueryString(filters);
-    window.history.replaceState(null, "", query ? `?${query}` : window.location.pathname);
+    const { pathname, hash } = window.location;
+    window.history.replaceState(null, "", `${pathname}${query ? `?${query}` : ""}${hash}`);
   }, [filters]);
+
+  useEffect(() => {
+    const onHashChange = (): void => {
+      setPage(pageFromHash());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   const status = useQuery({
     queryKey: ["status"],
@@ -81,6 +95,7 @@ export function App() {
   }, []);
   const changePage = useCallback((offset: number) => {
     setFilters((current) => ({ ...current, offset }));
+    tableRef.current?.scrollIntoView({ block: "start" });
   }, []);
   const resetFilters = useCallback(() => {
     setFilters(DEFAULT_FILTERS);
@@ -90,15 +105,8 @@ export function App() {
   const selectCell = useCallback((loop: string, theme: string) => {
     setFilters({ ...DEFAULT_FILTERS, view: "all", loops: [loop], loopMatch: "primary", theme, minCcu: 10 });
     setResetKey((key) => key + 1);
-    setScrollPending(true);
+    window.location.hash = "games";
   }, []);
-
-  // Scroll only once the new rows are in: the page may be too short to scroll before that.
-  useEffect(() => {
-    if (!scrollPending || games.isFetching) return;
-    tableRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    setScrollPending(false);
-  }, [scrollPending, games.isFetching]);
 
   const openGame = useCallback((id: number) => {
     lastSelected.current = id;
@@ -124,57 +132,72 @@ export function App() {
 
   return (
     <div className="min-h-screen">
-      <Header status={refresh} />
-      <main className="space-y-3 p-3">
-        <GapMatrix data={gaps.data} error={gaps.error} onRetry={() => void gaps.refetch()} onSelect={selectCell} />
-        <FilterBar
-          filters={filters}
-          counts={data?.view_counts}
-          themeLabel={filters.theme === null ? null : themeLabel(filters.theme)}
-          resetKey={resetKey}
-          onChange={changeFilters}
-          onReset={resetFilters}
-        />
-        <div ref={tableRef} tabIndex={-1} className="scroll-mt-3 space-y-3">
-          {games.error && (
-            <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-raised p-3 text-sm">
-              <span>Could not load games: {games.error.message}</span>
-              <button
-                type="button"
-                className="rounded bg-accent px-3 py-1 font-medium text-bg"
-                onClick={() => {
-                  void games.refetch();
-                  void status.refetch();
-                  void gaps.refetch();
-                }}
-              >
-                Retry
-              </button>
-            </div>
-          )}
-          {!data && !games.error && <Notice>Loading…</Notice>}
-          {data && data.items.length === 0 && (
-            <EmptyState
-              firstPoll={data.view_counts.all === 0 && refresh?.last_success_at === null}
-              running={refresh?.state === "running"}
-              pastEnd={data.total > 0}
-              onFirstPage={() => changePage(0)}
-              onReset={resetFilters}
-              filtered={toQueryString(filters) !== ""}
-            />
-          )}
-          {data && data.items.length > 0 && (
-            <GameTable
-              games={data.items}
-              total={data.total}
+      <Header status={refresh} page={page} />
+      <main className="mx-auto max-w-[1600px] space-y-4 p-3 md:p-4">
+        {page === "opportunities" && gaps.error && (
+          <Notice>
+            Could not load the opportunities: {gaps.error.message}{" "}
+            <button type="button" className="text-accent underline" onClick={() => void gaps.refetch()}>
+              Retry
+            </button>
+          </Notice>
+        )}
+        {page === "opportunities" && !gaps.data && !gaps.error && <Notice>Loading…</Notice>}
+        {page === "opportunities" && gaps.data && (
+          <Opportunities data={gaps.data} onSelect={selectCell} onOpenGame={openGame} />
+        )}
+        {page === "games" && (
+          <>
+            <FilterBar
               filters={filters}
-              stale={games.isPlaceholderData}
+              counts={data?.view_counts}
+              themeLabel={filters.theme === null ? null : themeLabel(filters.theme)}
+              resetKey={resetKey}
               onChange={changeFilters}
-              onPage={changePage}
-              onSelect={openGame}
+              onReset={resetFilters}
             />
-          )}
-        </div>
+            <div ref={tableRef} tabIndex={-1} className="scroll-mt-3 space-y-3">
+              {games.error && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-raised p-3 text-sm">
+                  <span>Could not load games: {games.error.message}</span>
+                  <button
+                    type="button"
+                    className="rounded bg-accent px-3 py-1 font-medium text-bg"
+                    onClick={() => {
+                      void games.refetch();
+                      void status.refetch();
+                      void gaps.refetch();
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {!data && !games.error && <Notice>Loading…</Notice>}
+              {data && data.items.length === 0 && (
+                <EmptyState
+                  firstPoll={data.view_counts.all === 0 && refresh?.last_success_at === null}
+                  running={refresh?.state === "running"}
+                  pastEnd={data.total > 0}
+                  onFirstPage={() => changePage(0)}
+                  onReset={resetFilters}
+                  filtered={toQueryString(filters) !== ""}
+                />
+              )}
+              {data && data.items.length > 0 && (
+                <GameTable
+                  games={data.items}
+                  total={data.total}
+                  filters={filters}
+                  stale={games.isPlaceholderData}
+                  onChange={changeFilters}
+                  onPage={changePage}
+                  onSelect={openGame}
+                />
+              )}
+            </div>
+          </>
+        )}
       </main>
       {selectedId !== null && <GameDrawer id={selectedId} themeLabel={themeLabel} onClose={closeGame} />}
     </div>
@@ -196,8 +219,8 @@ interface EmptyStateProps {
 
 function EmptyState({ firstPoll, running, pastEnd, filtered, onFirstPage, onReset }: EmptyStateProps) {
   const link = "ml-2 rounded border border-line px-3 py-1 text-ink hover:bg-raised";
-  if (firstPoll && running) return <Notice>First poll in progress, results appear as they arrive</Notice>;
-  if (firstPoll && !filtered) return <Notice>No data yet. Use Refresh / Poll Now to fetch games.</Notice>;
+  if (firstPoll && running) return <Notice>First update in progress. Games appear as they arrive.</Notice>;
+  if (firstPoll && !filtered) return <Notice>No data yet. Select Update now to fetch games.</Notice>;
   if (pastEnd) {
     return (
       <Notice>

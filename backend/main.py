@@ -35,16 +35,21 @@ SECONDS_PER_DAY = 86_400
 
 
 def _in_view(game: AnalyzedGame, view: View) -> bool:
-    if view == "early_jumps":
-        return game.metrics.is_early_jump
-    if view == "validated_traction":
-        return game.metrics.is_validated_traction
-    return True
+    if view == "all":
+        return True
+    # A game that polls no longer return keeps its last metrics, which say nothing about today.
+    if not game.is_current:
+        return False
+    return game.metrics.is_early_jump if view == "early_jumps" else game.metrics.is_validated_traction
 
 
 def _matches(game: AnalyzedGame, query: GameQuery, now: float) -> bool:
     """Every filter except `view`."""
     record, metrics = game.record, game.metrics
+    if query.q:
+        text = f"{record.title} {record.creator_name}".casefold()
+        if not all(word in text for word in query.q.casefold().split()):
+            return False
     if query.min_like_ratio > 0 and (metrics.like_ratio is None or metrics.like_ratio < query.min_like_ratio):
         return False
     if (
@@ -78,6 +83,8 @@ def _sort_value(game: AnalyzedGame, sort: SortKey) -> float | str | None:
         return game.record.created_at
     if sort == "updated_at":
         return game.record.updated_at
+    if sort == "growth":
+        return game.metrics.best_adjusted_pct
     if sort in ("growth_24h", "growth_72h"):
         growth = getattr(game.metrics, sort)
         return None if growth is None else growth.adjusted_pct
@@ -127,6 +134,7 @@ def create_app(settings: Settings | None = None, *, poll: PollFn = run_poll) -> 
             app.state.cache = cache
             app.state.orchestrator = orchestrator
             try:
+                orchestrator.start_monitor()
                 yield
             finally:
                 await orchestrator.shutdown()

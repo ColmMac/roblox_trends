@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { postRefresh } from "../api/client";
 import type { RefreshResponse, RefreshStatus } from "../api/types";
-import { integer, relativeTime } from "../lib/format";
+import { clockTime, integer, relativeTime } from "../lib/format";
 
 function useNow(intervalMs: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -17,11 +17,18 @@ function declineText(response: RefreshResponse): string {
   if (response.reason === "cooldown") {
     return `Refresh declined (cooldown): try again in ${response.retry_after_seconds ?? 0}s.`;
   }
-  if (response.reason === "already_running") return "A poll is already running.";
+  if (response.reason === "already_running") return "An update is already running.";
   return "Refresh declined: the data is already fresh.";
 }
 
-export function Header({ status }: { status: RefreshStatus | undefined }) {
+export type Page = "games" | "opportunities";
+
+const PAGES: { page: Page; label: string }[] = [
+  { page: "games", label: "Games" },
+  { page: "opportunities", label: "Opportunities" },
+];
+
+export function Header({ status, page }: { status: RefreshStatus | undefined; page: Page }) {
   const queryClient = useQueryClient();
   const now = useNow(15_000);
   const [notice, setNotice] = useState<{ text: string; seconds: number } | null>(null);
@@ -55,11 +62,14 @@ export function Header({ status }: { status: RefreshStatus | undefined }) {
   if (status) {
     updated = status.last_success_at
       ? `Updated ${relativeTime(status.last_success_at, Math.max(now, Date.parse(status.last_success_at)))}`
-      : "No completed poll yet";
+      : "No completed update yet";
   }
 
-  let buttonText = "Refresh / Poll Now";
-  if (running) buttonText = planned > 0 ? `Polling ${integer(done)} / ${integer(planned)}` : "Discovering games…";
+  const nextAt = status?.next_update_at;
+  const next = !running && nextAt && Date.parse(nextAt) > now ? ` · next by ${clockTime(nextAt, now)}` : "";
+
+  let buttonText = "Update now";
+  if (running) buttonText = planned > 0 ? `Updating ${integer(done)} / ${integer(planned)}` : "Discovering games…";
 
   return (
     <header className="border-b border-line bg-surface">
@@ -67,8 +77,23 @@ export function Header({ status }: { status: RefreshStatus | undefined }) {
         <h1 className="text-base font-semibold tracking-tight">
           <span className="text-accent">▲</span> Roblox Trend Tracker
         </h1>
-        <span className="text-sm text-muted">{updated}</span>
-        <div className="ml-auto flex flex-col items-stretch gap-1">
+        <nav aria-label="Pages" className="order-2 flex gap-1 text-sm md:order-none">
+          {PAGES.map((item) => (
+            <a
+              key={item.page}
+              href={`#${item.page}`}
+              aria-current={item.page === page ? "page" : undefined}
+              className={`rounded px-3 py-1 ${item.page === page ? "bg-raised font-medium" : "text-muted hover:text-ink"}`}
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+        <span className="order-3 text-sm text-muted md:order-none md:ml-auto">
+          {updated}
+          {next}
+        </span>
+        <div className="order-1 ml-auto flex flex-col items-stretch gap-1 md:order-none md:ml-0">
           <button
             type="button"
             className="rounded bg-accent px-3 py-1.5 text-sm font-medium text-bg tabular-nums disabled:bg-raised disabled:text-muted"
@@ -80,7 +105,7 @@ export function Header({ status }: { status: RefreshStatus | undefined }) {
           {running && (
             <div
               role="progressbar"
-              aria-label="Poll progress"
+              aria-label="Update progress"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={planned > 0 ? Math.round(progress) : undefined}
@@ -99,7 +124,7 @@ export function Header({ status }: { status: RefreshStatus | undefined }) {
       {status?.last_error && (
         <p role="alert" className="border-t border-line bg-raised px-4 py-1.5 text-sm break-words">
           <strong className="font-semibold">
-            {status.last_run_status === "partial" ? "Last poll was incomplete: " : "Last poll failed: "}
+            {status.last_run_status === "partial" ? "Last update was incomplete: " : "Last update failed: "}
           </strong>
           {status.last_error}
           <span className="text-muted"> Cached data is shown.</span>

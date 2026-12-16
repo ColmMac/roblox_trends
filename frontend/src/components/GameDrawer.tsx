@@ -2,36 +2,21 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { getGame, getHistory } from "../api/client";
 import type { GameDetail, Growth, HistoryPoint } from "../api/types";
-import { compact, integer, pct, ratio } from "../lib/format";
+import { age, compact, dateTime, integer, pct, ratio, relativeTime } from "../lib/format";
+import { GameIcon } from "./GameIcon";
 import { growthColor } from "./GameTable";
+import { HistoryChart } from "./HistoryChart";
 import { LoopTag } from "./LoopTag";
-import { Sparkline } from "./Sparkline";
 
-const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function Series({ name, points }: { name: string; points: { t: number; v: number }[] }) {
-  const values = points.map((point) => point.v);
-  return (
-    <div>
-      <h3 className="mb-1 text-xs font-medium text-muted">{name}</h3>
-      <Sparkline points={points} label={`${name} over time`} />
-      {values.length > 0 && (
-        <p className="mt-1 text-xs text-muted tabular-nums">
-          Min {compact(Math.min(...values))} · Max {compact(Math.max(...values))} · Latest{" "}
-          <span className="text-ink">{compact(values[values.length - 1])}</span>
-        </p>
-      )}
-    </div>
-  );
-}
+const FOCUSABLE = 'a[href], button:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 function History({ points }: { points: HistoryPoint[] }) {
   const series = (pick: (point: HistoryPoint) => number) =>
     points.map((point) => ({ t: Date.parse(point.timestamp), v: pick(point) }));
   return (
     <>
-      <Series name="CCU" points={series((point) => point.ccu)} />
-      <Series name="Visits" points={series((point) => point.visits)} />
+      <HistoryChart name="Players online" points={series((point) => point.ccu)} fromZero />
+      <HistoryChart name="Total visits" points={series((point) => point.visits)} fromZero={false} />
     </>
   );
 }
@@ -42,7 +27,7 @@ function GrowthValue({ growth }: { growth: Growth | null }) {
     <>
       <span className={growthColor(growth.adjusted_pct)}>{pct(growth.adjusted_pct, true)}</span>
       <span className="block text-xs text-muted">
-        raw {pct(growth.pct, true)} from {integer(growth.baseline_ccu)}
+        raw {pct(growth.pct, true)} from {integer(growth.baseline_ccu)}, {age(growth.baseline_at)} ago
       </span>
     </>
   );
@@ -68,8 +53,8 @@ function Details({ game, themeLabel }: { game: GameDetail; themeLabel: (id: stri
   return (
     <>
       <p className="text-sm text-muted">
-        by {game.creator_name || "unknown creator"}
-        {game.creator_type && ` (${game.creator_type})`}
+        Created {age(game.created_at)} ago · updated {relativeTime(game.updated_at)}
+        {!game.is_current && ` · not found by recent updates, figures are from ${dateTime(game.captured_at)}`}
       </p>
       <div className="flex flex-wrap gap-1.5">
         {(game.loops.length > 0 ? game.loops : [game.primary_loop]).map((loop) => (
@@ -82,6 +67,9 @@ function Details({ game, themeLabel }: { game: GameDetail; themeLabel: (id: stri
         ))}
       </div>
       <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
+        <Metric name="Players online">{integer(game.ccu)}</Metric>
+        <Metric name="Breakout score">{game.breakout_score.toFixed(1)}</Metric>
+        <Metric name="Visits">{compact(game.visits)}</Metric>
         <Metric name="CCU/Visits">{ratio(game.ccu_per_visit)}</Metric>
         <Metric name="Favorites/Visits">{ratio(game.favorites_per_visit)}</Metric>
         <Metric name="Like %">{pct(game.like_ratio)}</Metric>
@@ -114,6 +102,14 @@ export function GameDrawer({ id, themeLabel, onClose }: GameDrawerProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => closeButton.current?.focus(), []);
+
+  // The page behind must not scroll along.
+  useEffect(() => {
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -152,9 +148,18 @@ export function GameDrawer({ id, themeLabel, onClose }: GameDrawerProps) {
         className="absolute inset-y-0 right-0 flex w-full max-w-lg animate-slide-in flex-col border-l border-line bg-surface motion-reduce:animate-none"
       >
         <div className="flex items-start gap-3 border-b border-line p-4">
-          <h2 id="drawer-title" className="min-w-0 flex-1 text-lg font-semibold break-words">
-            {game.data?.title ?? "Game details"}
-          </h2>
+          {game.data && <GameIcon url={game.data.icon_url} title={game.data.title} className="size-14" />}
+          <div className="min-w-0 flex-1">
+            <h2 id="drawer-title" className="text-lg font-semibold break-words">
+              {game.data?.title ?? "Game details"}
+            </h2>
+            {game.data && (
+              <p className="text-sm text-muted">
+                by {game.data.creator_name || "unknown creator"}
+                {game.data.creator_type && ` (${game.data.creator_type.toLowerCase()})`}
+              </p>
+            )}
+          </div>
           <button
             ref={closeButton}
             type="button"
@@ -182,15 +187,9 @@ export function GameDrawer({ id, themeLabel, onClose }: GameDrawerProps) {
             </p>
           )}
           {!error && (game.isPending || history.isPending) && <p className="text-sm text-muted">Loading…</p>}
-          {game.data && <Details game={game.data} themeLabel={themeLabel} />}
-          {history.data && <History points={history.data.points} />}
           {game.data && (
             <>
-              <div>
-                <h3 className="mb-1 text-xs font-medium text-muted">Description</h3>
-                {/* Roblox text is untrusted: rendered as a text node only. */}
-                <p className="text-sm break-words whitespace-pre-wrap">{game.data.description || "No description."}</p>
-              </div>
+              <Details game={game.data} themeLabel={themeLabel} />
               <a
                 href={game.data.roblox_url}
                 target="_blank"
@@ -200,6 +199,14 @@ export function GameDrawer({ id, themeLabel, onClose }: GameDrawerProps) {
                 Open on Roblox
               </a>
             </>
+          )}
+          {history.data && <History points={history.data.points} />}
+          {game.data && (
+            <div>
+                <h3 className="mb-1 text-xs font-medium text-muted">Description</h3>
+                {/* Roblox text is untrusted: rendered as a text node only. */}
+                <p className="text-sm break-words whitespace-pre-wrap">{game.data.description || "No description."}</p>
+            </div>
           )}
         </div>
       </div>

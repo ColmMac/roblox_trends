@@ -22,6 +22,7 @@ const VIEWS: readonly View[] = ["early_jumps", "validated_traction", "all"];
 const SORT_KEYS: readonly SortKey[] = [
   "breakout_score",
   "ccu",
+  "growth",
   "growth_24h",
   "growth_72h",
   "like_ratio",
@@ -34,8 +35,11 @@ const SORT_KEYS: readonly SortKey[] = [
   "title",
 ];
 
+export const MAX_SEARCH_LENGTH = 100; // the API rejects more
+
 export const DEFAULT_FILTERS: Filters = {
   view: "early_jumps",
+  search: "",
   minLikeRatio: 0,
   createdWithinDays: null,
   updatedWithinDays: null,
@@ -56,6 +60,7 @@ export function toQueryString(f: Filters): string {
     if (value !== null && value !== fallback) params.append(name, String(value));
   };
   add("view", f.view, DEFAULT_FILTERS.view);
+  add("q", f.search.trim(), DEFAULT_FILTERS.search);
   add("min_like_ratio", f.minLikeRatio, DEFAULT_FILTERS.minLikeRatio);
   add("created_within_days", f.createdWithinDays);
   add("updated_within_days", f.updatedWithinDays);
@@ -91,6 +96,7 @@ export function filtersFromSearch(search: string): Filters {
 
   return {
     view: oneOf(params.get("view"), VIEWS) ?? DEFAULT_FILTERS.view,
+    search: (params.get("q") ?? "").slice(0, MAX_SEARCH_LENGTH),
     minLikeRatio: like >= 0 && like <= 100 ? like : DEFAULT_FILTERS.minLikeRatio,
     createdWithinDays: oneOf(nonNegativeInteger(params.get("created_within_days")), CREATED_WINDOWS),
     updatedWithinDays: oneOf(nonNegativeInteger(params.get("updated_within_days")), UPDATED_WINDOWS),

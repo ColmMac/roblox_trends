@@ -136,7 +136,7 @@ async def test_health_and_status_never_poll(settings: Settings, poll: FakePoll) 
         status = (await client.get("/api/status")).json()
     assert status == {
         "state": "idle", "phase": None, "trigger": None, "games_planned": 0, "games_done": 0,
-        "started_at": None, "last_success_at": None, "is_stale": True, "last_run_status": None,
+        "started_at": None, "last_success_at": None, "next_update_at": None, "is_stale": True, "last_run_status": None,
         "last_error": None,
     }
     assert poll.calls == 0
@@ -234,6 +234,9 @@ async def test_repeated_filtering_never_polls_while_fresh(client: httpx.AsyncCli
         ("view=all&loop=rng_gacha&loop_match=primary", {BIG_ID}),
         ("view=all&theme=food_cooking", {1, 2}),
         ("view=all&theme=nothing", set()),
+        ("view=all&q=TYCOON+pizza", {1}),
+        ("view=all&q=studio+sword", {BIG_ID}),
+        ("view=all&q=nothing", set()),
         ("view=all&min_ccu=300", {1, 2, BIG_ID}),
         ("view=all&max_ccu=300", {3, BIG_ID}),
         ("view=all&min_ccu=300&max_ccu=800", {1, BIG_ID}),
@@ -256,6 +259,7 @@ async def test_view_counts_ignore_only_the_view(client: httpx.AsyncClient) -> No
     [
         ("ccu", [2, 1, BIG_ID, 3], [3, BIG_ID, 1, 2]),
         ("like_ratio", [1, BIG_ID, 2, 3], [2, BIG_ID, 1, 3]),
+        ("growth", [1, 2, 3, BIG_ID], [1, 2, 3, BIG_ID]),
         ("growth_24h", [1, 2, 3, BIG_ID], [1, 2, 3, BIG_ID]),
         ("growth_72h", [1, 2, 3, BIG_ID], [1, 2, 3, BIG_ID]),
         ("visits", [2, 3, BIG_ID, 1], [1, 3, BIG_ID, 2]),
@@ -334,3 +338,16 @@ async def test_gaps(client: httpx.AsyncClient) -> None:
     assert "food_cooking" in [theme["id"] for theme in body["themes"]]
     assert body["unclassified_game_count"] == 0  # "Turbo Soccer" is below the 10 CCU floor
     assert len(await ids(client, "view=all&loop=tycoon&loop_match=primary&theme=food_cooking&min_ccu=10")) == 2
+
+
+async def test_games_missing_from_recent_polls_leave_the_highlight_views(settings: Settings, poll: FakePoll) -> None:
+    db = await database.open_db(settings.db_path)
+    for at, games in ((NOW - 10 * DAY, LATEST_GAMES), (NOW, [detail(50, "Other", 100)])):
+        run_id = await database.create_poll_run(db, "cli", at)
+        await database.write_chunk(db, run_id, at, games, VOTES, {})
+        await database.update_poll_run(db, run_id, status="success", finished_at=at)
+    await db.close()
+    async with serve(settings, poll) as client:
+        body = (await client.get("/api/games?view=all")).json()
+        assert body["view_counts"] == {"early_jumps": 0, "validated_traction": 0, "all": 5}
+        assert {item["universe_id"] for item in body["items"] if item["is_current"]} == {50}

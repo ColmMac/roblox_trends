@@ -26,11 +26,11 @@ class Settings:
     votes_batch_size: int = MAX_VOTES_BATCH
     max_sort_pages: int = 10
     discovery_limit: int = 1500
-    carryover_limit: int = 250
+    carryover_limit: int = 1000
     carryover_max_age_days: int = 14
     carryover_min_ccu: int = 10
     request_timeout_seconds: float = 20.0
-    stale_after_seconds: int = 1800
+    stale_after_seconds: int = 21_600
 
     def __post_init__(self) -> None:
         for name in ("db_path", "seed_keywords_path"):

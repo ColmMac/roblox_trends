@@ -10,6 +10,7 @@ from typing import Literal
 from backend import db as database
 from backend.config import Settings
 from backend.models import DiscoveredGame, GameDetail, PollProgress, PollResult, VoteCount
+from backend.poll_lock import poll_lock
 from backend.roblox.client import PartialDiscoveryError, RobloxAPIError, RobloxClient
 
 logger = logging.getLogger(__name__)
@@ -84,14 +85,21 @@ async def _discover(settings: Settings, client: RobloxClient, errors: list[str])
 
 async def _fetch_chunk(
     settings: Settings, client: RobloxClient, chunk: Sequence[int], errors: list[str]
-) -> tuple[list[GameDetail], dict[int, VoteCount]]:
-    """Fetch detail batches and votes concurrently; one failed batch does not lose the others."""
+) -> tuple[list[GameDetail], dict[int, VoteCount], dict[int, str]]:
+    """Fetch details, votes and icons concurrently; one failed batch does not lose the others."""
     size = settings.games_batch_size
     results = await asyncio.gather(
+        client.fetch_icons(chunk),
         client.fetch_votes(chunk),
         *(client.fetch_game_details(chunk[start : start + size]) for start in range(0, len(chunk), size)),
         return_exceptions=True,
     )
+    icon_result, *results = results
+    if isinstance(icon_result, RobloxAPIError):
+        # Cosmetic, so the poll still counts as complete.
+        logger.warning("icons batch failed: %s", icon_result)
+    elif isinstance(icon_result, BaseException):
+        raise icon_result
     for index, result in enumerate(results):
         if isinstance(result, RobloxAPIError):
             label = "votes" if index == 0 else "details"
@@ -102,7 +110,7 @@ async def _fetch_chunk(
     vote_result, *detail_results = results
     votes: dict[int, VoteCount] = vote_result if isinstance(vote_result, dict) else {}
     details = [detail for batch in detail_results if isinstance(batch, list) for detail in batch]
-    return details, votes
+    return details, votes, icon_result if isinstance(icon_result, dict) else {}
 
 
 async def run_poll(
@@ -114,11 +122,28 @@ async def run_poll(
     on_progress: ProgressCallback | None = None,
     now: Callable[[], float] = time.time,
 ) -> PollResult:
-    """Run one poll. Failures are reported in the result; cancellation is re-raised."""
+    """Run one poll. Failures are reported in the result; cancellation is re-raised.
+
+    Raises PollInProgressError if another poll on the same database is running.
+    """
+    with poll_lock(settings.db_path):
+        return await _run_locked_poll(settings, trigger, client, max_games, on_progress, now)
+
+
+async def _run_locked_poll(
+    settings: Settings,
+    trigger: Literal["manual", "auto", "cli"],
+    client: RobloxClient | None,
+    max_games: int | None,
+    on_progress: ProgressCallback | None,
+    now: Callable[[], float],
+) -> PollResult:
     db = await database.open_db(settings.db_path)
     active: RobloxClient | None = client
     try:
         started_at = int(now())
+        # This process holds the lock, so a run still marked as running is dead.
+        await database.fail_interrupted_runs(db, started_at)
         run_id = await database.create_poll_run(db, trigger, started_at)
 
         errors: list[str] = []
@@ -164,8 +189,8 @@ async def run_poll(
 
             for start in range(0, len(ids), CHUNK_SIZE):
                 chunk = ids[start : start + CHUNK_SIZE]
-                details, votes = await _fetch_chunk(settings, active, chunk, errors)
-                written += await database.write_chunk(db, run_id, started_at, details, votes, sources)
+                details, votes, icons = await _fetch_chunk(settings, active, chunk, errors)
+                written += await database.write_chunk(db, run_id, started_at, details, votes, sources, icons)
                 done += len(chunk)
                 await database.update_poll_run(db, run_id, **counters())
                 report("fetching")

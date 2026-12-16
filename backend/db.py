@@ -6,9 +6,9 @@ from pathlib import Path
 
 import aiosqlite
 
-from backend.models import GameDetail, GameRecord, Snapshot, VoteCount
+from backend.models import GameDetail, GameRecord, PollRun, Snapshot, VoteCount
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS games (
   discovery_source  TEXT    NOT NULL,   -- first source: 'sort:<sortId>' or 'search:<keyword>'
   first_seen_at     INTEGER NOT NULL,
   last_seen_at      INTEGER NOT NULL,   -- timestamp of the latest snapshot
-  last_ccu          INTEGER NOT NULL DEFAULT 0
+  last_ccu          INTEGER NOT NULL DEFAULT 0,
+  icon_url          TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_games_last_seen ON games (last_seen_at DESC, last_ccu DESC);
 
@@ -83,13 +84,15 @@ _POLL_RUN_COLUMNS = frozenset(
 _GAME_COLUMNS = tuple(field.name for field in fields(GameRecord))
 _SNAPSHOT_COLUMNS = tuple(field.name for field in fields(Snapshot))
 _SNAPSHOT_SELECT = ", ".join(_SNAPSHOT_COLUMNS)
-_KEEP_ON_CONFLICT = frozenset({"universe_id", "discovery_source", "first_seen_at"})
+_KEEP_ON_CONFLICT = frozenset({"universe_id", "discovery_source", "first_seen_at", "icon_url"})
 
 _UPSERT_GAME = (
     f"INSERT INTO games ({', '.join(_GAME_COLUMNS)}) "
     f"VALUES ({', '.join(':' + column for column in _GAME_COLUMNS)}) "
     "ON CONFLICT (universe_id) DO UPDATE SET "
     + ", ".join(f"{column} = excluded.{column}" for column in _GAME_COLUMNS if column not in _KEEP_ON_CONFLICT)
+    # An icon that could not be fetched this time must not erase the stored one.
+    + ", icon_url = COALESCE(NULLIF(excluded.icon_url, ''), icon_url)"
 )
 
 _INSERT_SNAPSHOT = (
@@ -99,12 +102,26 @@ _INSERT_SNAPSHOT = (
 )
 
 
+async def _migrate(db: aiosqlite.Connection) -> None:
+    """Bring a database created by an older version up to SCHEMA."""
+    async with db.execute("PRAGMA table_info(games)") as cursor:
+        columns = {row[1] for row in await cursor.fetchall()}
+    if "icon_url" not in columns:
+        try:
+            await db.execute("ALTER TABLE games ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''")
+        except aiosqlite.OperationalError as exc:
+            # Another process may have migrated since the check.
+            if "duplicate column" not in str(exc):
+                raise
+
+
 async def open_db(path: Path) -> aiosqlite.Connection:
     """Open the database, creating its directory and schema if needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     db = await aiosqlite.connect(path)
     try:
         await db.executescript(SCHEMA)
+        await _migrate(db)
         await db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         await db.commit()
     except BaseException:
@@ -156,6 +173,7 @@ async def write_chunk(
     details: Sequence[GameDetail],
     votes: Mapping[int, VoteCount],
     sources: Mapping[int, str],
+    icons: Mapping[int, str] | None = None,
 ) -> int:
     """Upsert games and their snapshots in one transaction; return the snapshot count."""
     game_rows: list[dict[str, int | str | None]] = []
@@ -180,6 +198,7 @@ async def write_chunk(
                 "first_seen_at": timestamp,
                 "last_seen_at": timestamp,
                 "last_ccu": detail.ccu,
+                "icon_url": (icons or {}).get(detail.universe_id, ""),
             }
         )
         vote = votes.get(detail.universe_id)
@@ -205,12 +224,29 @@ async def write_chunk(
     return len(snapshot_rows)
 
 
-async def latest_finished_run(db: aiosqlite.Connection) -> tuple[str, str | None] | None:
+async def data_version(db: aiosqlite.Connection) -> int:
+    """A number that changes whenever another connection commits to the database."""
+    async with db.execute("PRAGMA data_version") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    return row[0]
+
+
+async def running_run(db: aiosqlite.Connection) -> PollRun | None:
     async with db.execute(
-        "SELECT status, error FROM poll_runs WHERE status != 'running' ORDER BY finished_at DESC, id DESC LIMIT 1"
+        "SELECT trigger, started_at, games_planned, snapshots_written FROM poll_runs "
+        "WHERE status = 'running' ORDER BY id DESC LIMIT 1"
     ) as cursor:
         row = await cursor.fetchone()
-    return None if row is None else (row[0], row[1])
+    return None if row is None else PollRun(*row)
+
+
+async def latest_finished_run(db: aiosqlite.Connection) -> tuple[str, str | None, int] | None:
+    async with db.execute(
+        "SELECT status, error, finished_at FROM poll_runs WHERE status != 'running' ORDER BY finished_at DESC, id DESC LIMIT 1"
+    ) as cursor:
+        row = await cursor.fetchone()
+    return None if row is None else (row[0], row[1], row[2])
 
 
 async def carryover_ids(

@@ -1,14 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import type { Filters, View, ViewCounts } from "../api/types";
-import { CREATED_WINDOWS, LOOP_IDS, UPDATED_WINDOWS } from "../lib/filters";
+import { CREATED_WINDOWS, LOOP_IDS, MAX_SEARCH_LENGTH, UPDATED_WINDOWS } from "../lib/filters";
 import { integer } from "../lib/format";
 import { LOOP_LABELS } from "./LoopTag";
 
 const DEBOUNCE_MS = 250;
-const VIEW_TABS: { view: View; label: string }[] = [
-  { view: "early_jumps", label: "Early Jumps" },
-  { view: "validated_traction", label: "Validated Traction" },
-  { view: "all", label: "All Games" },
+const VIEW_TABS: { view: View; label: string; hint: string }[] = [
+  {
+    view: "early_jumps",
+    label: "Early Jumps",
+    hint: "Growing at least 50% faster than the market, or unusually busy for how few visits they have.",
+  },
+  {
+    view: "validated_traction",
+    label: "Validated Traction",
+    hint: "2,000 to 25,000 players, many favorites per visit and still growing. Provisional until there is enough history to measure growth.",
+  },
+  { view: "all", label: "All Games", hint: "Every game ever tracked, including ones recent updates no longer found." },
 ];
 const LIKE_PRESETS = [75, 85];
 
@@ -60,6 +68,15 @@ interface FilterBarProps {
 }
 
 export function FilterBar({ filters, counts, themeLabel, resetKey, onChange, onReset }: FilterBarProps) {
+  const [open, setOpen] = useState(false); // small screens only; always shown on larger ones
+  const active = [
+    filters.minLikeRatio > 0,
+    filters.createdWithinDays !== null,
+    filters.updatedWithinDays !== null,
+    filters.minCcu !== null || filters.maxCcu !== null,
+    filters.loops.length > 0,
+  ].filter(Boolean).length;
+  const [search, setSearch] = useDebouncedDraft(filters.search, resetKey, (text) => onChange({ search: text }));
   const [like, setLike] = useDebouncedDraft(String(filters.minLikeRatio), resetKey, (text) => {
     const value = Number(text);
     if (Number.isFinite(value)) onChange({ minLikeRatio: Math.min(100, Math.max(0, value)) });
@@ -87,7 +104,7 @@ export function FilterBar({ filters, counts, themeLabel, resetKey, onChange, onR
   };
 
   return (
-    <section aria-label="Filters" className="space-y-3 rounded-lg border border-line bg-surface p-3">
+    <section aria-label="Filters" className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3">
       <div className="flex flex-wrap items-center gap-1 border-b border-line pb-2">
         {VIEW_TABS.map(({ view, label }) => (
           <button
@@ -103,12 +120,32 @@ export function FilterBar({ filters, counts, themeLabel, resetKey, onChange, onR
             <span className="ml-1.5 text-xs text-muted tabular-nums">{counts ? integer(counts[view]) : "…"}</span>
           </button>
         ))}
-        <button type="button" className={`${CONTROL} ml-auto hover:bg-raised`} onClick={onReset}>
-          Reset
-        </button>
+        <div className="flex w-full items-center gap-2 md:ml-auto md:w-auto">
+          <input
+            type="search"
+            placeholder="Search title or creator"
+            aria-label="Search title or creator"
+            maxLength={MAX_SEARCH_LENGTH}
+            className={`${CONTROL} min-w-0 flex-1 md:w-64`}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <button
+            type="button"
+            aria-expanded={open}
+            className={`${CONTROL} hover:bg-raised md:hidden`}
+            onClick={() => setOpen(!open)}
+          >
+            Filters{active > 0 && ` (${active})`}
+          </button>
+          <button type="button" className={`${CONTROL} hover:bg-raised`} onClick={onReset}>
+            Reset
+          </button>
+        </div>
       </div>
+      <p className="text-xs text-muted">{VIEW_TABS.find(({ view }) => view === filters.view)?.hint}</p>
 
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+      <div className={`${open ? "flex" : "hidden"} flex-wrap items-center gap-x-6 gap-y-2 text-sm md:flex`}>
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="like-ratio" className="text-muted">
             Like Ratio ≥
@@ -218,7 +255,7 @@ export function FilterBar({ filters, counts, themeLabel, resetKey, onChange, onR
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className={`${open || themeLabel !== null ? "flex" : "hidden"} flex-wrap items-center gap-1.5 md:flex`}>
         {LOOP_IDS.map((loop) => (
           <button
             key={loop}

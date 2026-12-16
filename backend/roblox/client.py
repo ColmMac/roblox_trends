@@ -25,6 +25,8 @@ SORTS_URL = "https://apis.roblox.com/explore-api/v1/get-sorts"
 SEARCH_URL = "https://apis.roblox.com/search-api/omni-search"
 GAMES_URL = "https://games.roblox.com/v1/games"
 VOTES_URL = "https://games.roblox.com/v1/games/votes"
+ICONS_URL = "https://thumbnails.roblox.com/v1/games/icons"
+ICONS_BATCH_SIZE = 100  # the endpoint rejects more
 
 RATE_LIMIT_ATTEMPTS = 6
 SERVER_ERROR_ATTEMPTS = 4
@@ -82,6 +84,7 @@ class RobloxClient:
         self._search_bucket = bucket(settings.search_rate, settings.search_burst)
         self._games_bucket = bucket(settings.games_rate, settings.games_burst)
         self._votes_bucket = bucket(settings.votes_rate, settings.votes_burst)
+        self._icons_bucket = bucket(settings.votes_rate, settings.votes_burst)
 
     async def __aenter__(self) -> "RobloxClient":
         return self
@@ -138,6 +141,21 @@ class RobloxClient:
                 except (KeyError, TypeError, ValueError):
                     logger.warning("skipping malformed vote entry: %r", item)
         return votes
+
+    async def fetch_icons(self, universe_ids: Sequence[int]) -> dict[int, str]:
+        """Icon image URLs; games whose icon is missing or not ready are left out."""
+        icons: dict[int, str] = {}
+        for batch in _batches(universe_ids, ICONS_BATCH_SIZE):
+            params = {**_ids_param(batch), "size": "128x128", "format": "Webp", "isCircular": "false"}
+            payload = await self._get_json(ICONS_URL, params, self._icons_bucket)
+            for item in _list_field(payload, "data", ICONS_URL):
+                try:
+                    url = _text(item.get("imageUrl"))
+                    if item.get("state") == "Completed" and url.startswith("https://"):
+                        icons[int(item["targetId"])] = url
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    logger.warning("skipping malformed icon entry: %r", item)
+        return icons
 
     async def _fetch_detail_batch(self, batch: list[int]) -> list[GameDetail]:
         try:

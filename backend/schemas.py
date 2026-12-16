@@ -18,6 +18,7 @@ LoopFilter = LoopId | Literal["unclassified"]
 SortKey = Literal[
     "breakout_score",
     "ccu",
+    "growth",
     "growth_24h",
     "growth_72h",
     "like_ratio",
@@ -43,6 +44,7 @@ class GameQuery(BaseModel):
     """Query parameters of GET /api/games."""
 
     view: View = "early_jumps"
+    q: str = Field("", max_length=100)  # words that must all appear in the title or creator name
     min_like_ratio: float = Field(0, ge=0, le=100)
     created_within_days: int | None = Field(None, ge=1)
     updated_within_days: int | None = Field(None, ge=1)
@@ -75,6 +77,7 @@ class RefreshStatus(BaseModel):
     games_done: int
     started_at: str | None
     last_success_at: str | None
+    next_update_at: str | None  # when the data becomes stale and is updated automatically
     is_stale: bool
     last_run_status: Literal["success", "partial", "failed"] | None
     last_error: str | None
@@ -122,6 +125,8 @@ class GameRow(BaseModel):
     updated_at: str
     captured_at: str
     discovery_source: str
+    icon_url: str
+    is_current: bool
     ccu: int
     visits: int
     favorites: int
@@ -160,6 +165,8 @@ class GameRow(BaseModel):
             "updated_at": iso_utc(record.updated_at),
             "captured_at": iso_utc(metrics.captured_at),
             "discovery_source": record.discovery_source,
+            "icon_url": record.icon_url,
+            "is_current": game.is_current,
             "ccu": metrics.ccu,
             "visits": metrics.visits,
             "favorites": metrics.favorites,

@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -8,6 +9,7 @@ from backend import db as database
 from backend.config import Settings
 from backend.ingest import prioritize, run_poll
 from backend.models import DiscoveredGame, PollProgress, PollResult
+from backend.poll_lock import PollInProgressError, poll_in_progress, poll_lock
 from backend.roblox.client import RobloxClient
 
 TITLE = "🎣 釣り Simulator"
@@ -37,7 +39,9 @@ class FakeRoblox:
             games = [{"universeId": i, "playerCount": 50} for i in self.search_ids]
             return httpx.Response(200, json={"searchResults": [{"contentGroupType": "Game", "contents": games}]})
         ids = [int(part) for part in request.url.params["universeIds"].split(",")]
-        if endpoint == "votes":
+        if endpoint == "icons":
+            data = [{"targetId": i, "state": "Completed", "imageUrl": f"https://cdn.test/{i}"} for i in ids]
+        elif endpoint == "votes":
             data = [{"id": i, "upVotes": 9, "downVotes": 1} for i in ids if i not in self.missing_votes]
         else:
             data = [
@@ -135,7 +139,8 @@ async def test_successful_poll_stores_everything(tmp_path: Path) -> None:
     assert await query(settings, "SELECT status, finished_at, snapshots_written FROM poll_runs") == [
         ("success", 5000, 150)
     ]
-    assert await query(settings, "PRAGMA user_version") == [(1,)]
+    assert await query(settings, "PRAGMA user_version") == [(2,)]
+    assert await query(settings, "SELECT icon_url FROM games WHERE universe_id = 1") == [("https://cdn.test/1",)]
 
 
 async def test_failed_votes_batch_is_partial_with_null_votes(tmp_path: Path) -> None:
@@ -211,12 +216,12 @@ async def test_snapshot_loaders(tmp_path: Path) -> None:
         history = await database.load_game_history(db, 1)
         games = await database.load_games(db)
         assert await database.latest_good_run_finished_at(db) == 9000
-        assert await database.latest_finished_run(db) == ("success", None)
+        assert await database.latest_finished_run(db) == ("success", None, 9000)
         with pytest.raises(ValueError):
             await database.update_poll_run(db, 1, nonsense=1)
         await database.create_poll_run(db, "auto", 9500)
         assert await database.fail_interrupted_runs(db, 9600) == 1
-        assert await database.latest_finished_run(db) == ("failed", "interrupted")
+        assert await database.latest_finished_run(db) == ("failed", "interrupted", 9600)
     finally:
         await db.close()
     assert {key: [s.timestamp for s in value] for key, value in recent.items()} == {1: [5000, 9000], 2: [1000]}
@@ -240,3 +245,35 @@ async def test_cancellation_marks_the_run_failed(tmp_path: Path) -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
     assert await query(settings, "SELECT status, error, finished_at FROM poll_runs") == [("failed", "cancelled", 100)]
+
+
+async def test_failed_icons_keep_the_old_ones_and_the_poll_succeeds(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    roblox = FakeRoblox([1])
+    await poll(settings, roblox, 1000)
+    roblox.failing = {"icons"}
+    result = await poll(settings, roblox, 5000)
+    assert (result.status, result.error) == ("success", None)
+    assert await query(settings, "SELECT icon_url, last_seen_at FROM games") == [("https://cdn.test/1", 5000)]
+
+
+async def test_version_1_database_is_migrated_with_its_data(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    await poll(settings, FakeRoblox([1]), 1000)
+    await query(settings, "SELECT 1")
+    with sqlite3.connect(settings.db_path) as old:
+        old.execute("ALTER TABLE games DROP COLUMN icon_url")
+        old.execute("PRAGMA user_version = 1")
+    old.close()
+    assert await query(settings, "SELECT universe_id, icon_url FROM games") == [(1, "")]
+    assert await query(settings, "PRAGMA user_version") == [(2,)]
+
+
+async def test_only_one_poll_per_database(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with poll_lock(settings.db_path):
+        assert poll_in_progress(settings.db_path)
+        with pytest.raises(PollInProgressError):
+            await poll(settings, FakeRoblox([1]), 1000)
+    assert not poll_in_progress(settings.db_path)
+    assert (await poll(settings, FakeRoblox([1]), 1000)).status == "success"

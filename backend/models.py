@@ -56,6 +56,7 @@ class GameRecord:
     first_seen_at: int
     last_seen_at: int
     last_ccu: int
+    icon_url: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +68,16 @@ class Snapshot:
     favorites: int
     upvotes: int | None
     downvotes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PollRun:
+    """The `poll_runs` row of a poll that has not finished."""
+
+    trigger: str
+    started_at: int
+    games_planned: int
+    snapshots_written: int
 
 
 @dataclass(frozen=True, slots=True)

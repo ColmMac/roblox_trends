@@ -14,6 +14,10 @@ BASELINE_CCU_FLOOR = 10
 MARKET_MIN_BASELINE_CCU = 100
 MARKET_MIN_GAMES = 30
 VISITS_FLOOR = 1_000
+# Polls six hours apart start a few seconds early or late. Without this allowance the one from a
+# day ago would randomly fall outside the 24h window, leaving an 18h baseline.
+BASELINE_SLACK = 1_800
+HISTORY_WINDOW = WINDOW_72H + BASELINE_SLACK
 
 EARLY_MIN_CCU = 50
 EARLY_MIN_DELTA = 50
@@ -62,6 +66,12 @@ class GameMetrics:
     is_validated_traction: bool
     traction_provisional: bool
 
+    @property
+    def best_adjusted_pct(self) -> float | None:
+        """The higher market-adjusted growth of the two windows."""
+        windows = (self.growth_24h, self.growth_72h)
+        return max((growth.adjusted_pct for growth in windows if growth is not None), default=None)
+
 
 def _clamp(value: float) -> float:
     return min(1.0, max(0.0, value))
@@ -78,14 +88,14 @@ def per_visit(value: int, visits: int) -> float | None:
 
 
 def select_baseline(history: Sequence[Snapshot], window: int) -> Snapshot | None:
-    """Oldest snapshot within `window` of the latest one and at least MIN_BASELINE_AGE older."""
+    """Oldest snapshot within `window` (plus slack) of the latest, at least MIN_BASELINE_AGE older."""
     if not history:
         return None
     latest_at = max(snapshot.timestamp for snapshot in history)
     eligible = (
         snapshot
         for snapshot in history
-        if latest_at - window <= snapshot.timestamp <= latest_at - MIN_BASELINE_AGE
+        if latest_at - window - BASELINE_SLACK <= snapshot.timestamp <= latest_at - MIN_BASELINE_AGE
     )
     return min(eligible, key=lambda snapshot: snapshot.timestamp, default=None)
 
